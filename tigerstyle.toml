@@ -1,0 +1,5 @@
+extend_select = ["TS022", "TS026"]
+parameter_exempt_types = ["type[Model]"]
+
+[extend-per-file-ignores]
+"src/celeste_django/guest/celeste_settings.py" = ["TS005"]

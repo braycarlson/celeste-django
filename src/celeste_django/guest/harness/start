@@ -1,0 +1,25 @@
+#!/bin/sh
+supervise() {
+    while true; do
+        setsid "$@" &
+        leader=$!
+        wait "$leader"
+        kill -KILL -- "-$leader" 2> /dev/null
+        sleep 1
+    done
+}
+
+if [ "$1" = check ]; then
+    exit 0
+fi
+
+cd /opt/project/source
+
+if [ -n "$CELESTE_DJANGO_CELERY" ]; then
+    supervise python -m celery -A "$CELESTE_DJANGO_CELERY" worker --concurrency 2 \
+        --loglevel WARNING --logfile /dev/console --pidfile /run/celery.pid &
+fi
+
+supervise python -m gunicorn "$CELESTE_DJANGO_WSGI" --bind 127.0.0.1:8000 --workers 2 \
+    --chdir /opt/project/source --pid /run/gunicorn.pid --log-file /dev/console \
+    --log-level warning &

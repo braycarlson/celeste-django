@@ -1,0 +1,3 @@
+# celeste-django
+
+A deterministic simulation testing harness for Django on the celeste hypervisor. The `simulate` management command boots the project in a celeste guest under gunicorn, with PostgreSQL and whichever of Redis, RabbitMQ, and Celery its settings name. A scenario is a `Simulation` subclass whose `@rule` methods the seed picks between on up to four threads, while faults kill the workers and the database backends and sever their links. Each `@invariant` must hold on the machine rebooted after a power cut, each `@eventually` must hold once the faults stop, and each check is a plain `assert`.

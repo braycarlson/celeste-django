@@ -1,0 +1,5 @@
+[environment]
+extra-paths = ["../celeste/guest/sdk/python", "../celeste/python/src"]
+
+[rules]
+invalid-argument-type="warn"

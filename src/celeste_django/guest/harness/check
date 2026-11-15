@@ -1,0 +1,3 @@
+#!/bin/sh
+cd /opt/project/source
+exec python -m celeste_django.driver check

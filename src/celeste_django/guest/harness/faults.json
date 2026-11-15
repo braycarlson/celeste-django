@@ -1,0 +1,51 @@
+{
+    "links": {
+        "postgres": {
+            "port": 5432
+        },
+        "rabbitmq": {
+            "port": 5672
+        },
+        "redis": {
+            "port": 6379
+        }
+    },
+    "targets": {
+        "celery_worker": {
+            "parent_pidfile": "/run/celery.pid"
+        },
+        "gunicorn_worker": {
+            "parent_pidfile": "/run/gunicorn.pid"
+        },
+        "postgres_backend": {
+            "command_contains": [
+                "[local]",
+                "127.0.0.1("
+            ],
+            "parent_pidfile": "/var/lib/postgresql/17/main/postmaster.pid"
+        },
+        "postmaster": {
+            "pidfile": "/var/lib/postgresql/17/main/postmaster.pid",
+            "restart": [
+                "/opt/project/harness/service",
+                "postgres"
+            ]
+        },
+        "rabbitmq": {
+            "command_contains": [
+                "-s rabbit"
+            ],
+            "restart": [
+                "/opt/project/harness/service",
+                "rabbitmq"
+            ]
+        },
+        "redis_server": {
+            "command_prefix": "redis-server",
+            "restart": [
+                "/opt/project/harness/service",
+                "redis"
+            ]
+        }
+    }
+}
