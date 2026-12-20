@@ -226,6 +226,8 @@ def _invalid_rows() -> list[str]:
                 row.full_clean()
             except ValidationError as error:
                 invalid.append(f'{model._meta.label} {row.pk}: {error.messages[:2]}')
+            except Exception as error:
+                invalid.append(f'{model._meta.label} {row.pk}: {_failure(error)}')
 
             if len(invalid) == VIOLATIONS_SHOWN:
                 return invalid

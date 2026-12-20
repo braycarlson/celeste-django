@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import http.client
 import time
 import urllib.parse
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
 ATTEMPTS = 4
 BODY_BYTES_MAX = 16 << 20
 BODY_SHOWN = 200
+FORM_NAME_FORBIDDEN = frozenset('"\r\n')
 HOST = '127.0.0.1'
 METHODS = frozenset(('DELETE', 'GET', 'PATCH', 'POST', 'PUT'))
 PORT = 8000
@@ -37,6 +39,13 @@ TIMEOUT = 30
 
 class UnreachableError(ConnectionError):
     pass
+
+
+@dataclass(frozen=True)
+class Upload:
+    content: bytes
+    name: str
+    content_type: str = 'application/octet-stream'
 
 
 @dataclass(frozen=True)
@@ -59,6 +68,94 @@ class Response:
 
     def json(self) -> Any:
         return loads(self.body)
+
+
+def _encoded(
+    method: str,
+    path: str,
+    *,
+    data: dict[str, Any] | None,
+    files: dict[str, Upload] | None,
+    json: Any,
+) -> tuple[bytes, str]:
+    assert method in METHODS
+    assert path.startswith('/')
+    assert isinstance(data, (dict, type(None)))
+    assert isinstance(files, (dict, type(None)))
+    assert not isinstance(json, bytes)
+
+    if data is not None:
+        if json is not None:
+            message = f'{method} {path} sends a form or JSON, not both'
+            raise ValueError(message)
+
+    if files is not None:
+        if json is not None:
+            message = f'{method} {path} sends files in a form, not beside JSON'
+            raise ValueError(message)
+
+        return _multipart(data or {}, files)
+
+    if json is not None:
+        return dumps(json, default=str).encode(), 'application/json'
+
+    if data is not None:
+        form = urllib.parse.urlencode(data, doseq=True).encode()
+        return form, 'application/x-www-form-urlencoded'
+
+    return b'', ''
+
+
+def _form_name_check(name: str) -> None:
+    assert isinstance(name, str)
+
+    if not name:
+        message = 'a form field or file name is empty'
+        raise ValueError(message)
+
+    if FORM_NAME_FORBIDDEN.intersection(name):
+        message = f'the form name {name!r} holds a quote or a line break'
+        raise ValueError(message)
+
+
+def _multipart(data: dict[str, Any], files: dict[str, Upload]) -> tuple[bytes, str]:
+    assert isinstance(data, dict)
+    assert isinstance(files, dict)
+
+    parts = []
+
+    for name, value in data.items():
+        _form_name_check(name)
+
+        values = value if isinstance(value, (list, tuple)) else [value]
+
+        for item in values:
+            head = f'Content-Disposition: form-data; name="{name}"\r\n\r\n'
+            parts.append(head.encode() + str(item).encode())
+
+    for name, upload in files.items():
+        _form_name_check(name)
+        _form_name_check(upload.name)
+
+        if FORM_NAME_FORBIDDEN.intersection(upload.content_type):
+            message = f'the content type {upload.content_type!r} holds a quote or a line break'
+            raise ValueError(message)
+
+        head = (
+            f'Content-Disposition: form-data; name="{name}"; filename="{upload.name}"\r\n'
+            f'Content-Type: {upload.content_type}\r\n\r\n'
+        )
+
+        parts.append(head.encode() + upload.content)
+
+    boundary = hashlib.sha256(b'\0'.join(parts)).hexdigest()
+    delimiter = f'--{boundary}'.encode()
+
+    assert not any(delimiter in part for part in parts)
+
+    body = b''.join(delimiter + b'\r\n' + part + b'\r\n' for part in parts)
+
+    return body + delimiter + b'--\r\n', f'multipart/form-data; boundary={boundary}'
 
 
 class Client:
@@ -160,15 +257,17 @@ class Client:
         path: str,
         data: dict[str, Any] | None = None,
         *,
+        files: dict[str, Upload] | None = None,
         headers: dict[str, str] | None = None,
         json: Any = None,
     ) -> Response:
         assert path.startswith('/')
         assert isinstance(data, (dict, type(None)))
+        assert isinstance(files, (dict, type(None)))
         assert isinstance(headers, (dict, type(None)))
         assert not isinstance(json, bytes)
 
-        return self.request('POST', path, data=data, headers=headers, json=json)
+        return self.request('POST', path, data=data, files=files, headers=headers, json=json)
 
     def put(
         self,
@@ -191,30 +290,22 @@ class Client:
         path: str,
         *,
         data: dict[str, Any] | None = None,
+        files: dict[str, Upload] | None = None,
         headers: dict[str, str] | None = None,
         json: Any = None,
     ) -> Response:
         assert method in METHODS
         assert path.startswith('/')
         assert isinstance(data, (dict, type(None)))
+        assert isinstance(files, (dict, type(None)))
         assert isinstance(headers, (dict, type(None)))
         assert not isinstance(json, bytes)
 
-        if data is not None:
-            if json is not None:
-                message = f'{method} {path} sends a form or JSON, not both'
-                raise ValueError(message)
-
+        body, content_type = _encoded(method, path, data=data, files=files, json=json)
         sent = {'Host': 'localhost'}
 
-        if json is not None:
-            body = dumps(json, default=str).encode()
-            sent['Content-Type'] = 'application/json'
-        elif data is not None:
-            body = urllib.parse.urlencode(data, doseq=True).encode()
-            sent['Content-Type'] = 'application/x-www-form-urlencoded'
-        else:
-            body = b''
+        if content_type:
+            sent['Content-Type'] = content_type
 
         sent.update(headers or {})
 

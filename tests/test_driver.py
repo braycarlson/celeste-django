@@ -10,6 +10,7 @@ import pytest
 from typing_extensions import TYPE_CHECKING
 
 from celeste import Kind, Property
+from django.db import connection
 from django.test import override_settings
 
 from celeste_django import Simulation, driver, rule
@@ -29,9 +30,10 @@ from celeste_django.driver import (
     identifier,
 )
 from celeste_django.simulation import discover, scenario_build, scenario_find
-from tests.models_app.models import Order
+from tests.models_app.models import Order, Product
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from pathlib import Path
 
     from celeste_django.simulation import Scenario
@@ -75,6 +77,17 @@ class Warehouse(Simulation):
     def count(self):
         assert True, 'a count is taken'
 """
+
+
+def _product_clean_broken(product: Product) -> None:
+    assert isinstance(product, Product)
+
+    message = f'{product} has no manager to normalize its fields'
+    raise AttributeError(message)
+
+
+def _products_only() -> list[type[Product]]:
+    return [Product]
 
 
 def _released_wait(released: threading.Event) -> None:
@@ -354,6 +367,17 @@ def test_the_catalogued_properties_join_the_declared_ones_once(
     ]
 
 
+@pytest.fixture
+def product_table() -> Iterator[None]:
+    with connection.schema_editor() as editor:
+        editor.create_model(Product)
+
+    yield
+
+    with connection.schema_editor() as editor:
+        editor.delete_model(Product)
+
+
 def test_the_check_boot_reports_each_invariant_by_its_method(
     lines: list[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -372,5 +396,34 @@ def test_the_check_boot_reports_each_invariant_by_its_method(
         'CELESTE ALWAYS PASS stock is never negative',
         'CELESTE ALWAYS PASS Shop.stock_holds',
         f'CELESTE ALWAYS PASS {VALID}',
+        'CELESTE CHECK DONE',
+    ]
+
+
+@pytest.mark.usefixtures('product_table')
+def test_the_check_boot_reports_a_row_whose_validation_raises_and_still_finishes(
+    lines: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    assert lines == []
+    assert isinstance(monkeypatch, pytest.MonkeyPatch)
+    assert tmp_path.is_dir()
+
+    scenario = _shop(monkeypatch, tmp_path, 'celeste_driver_check_raises')
+    product = Product.objects.create(stock=1)
+
+    monkeypatch.setattr(Product, 'clean', _product_clean_broken)
+    monkeypatch.setattr(driver, '_project_models', _products_only)
+
+    check(scenario)
+
+    failure = f'AttributeError: product {product.pk} has no manager to normalize its fields'
+
+    assert lines == [
+        'CELESTE NOTE the check boot reached the driver',
+        'CELESTE ALWAYS PASS stock is never negative',
+        'CELESTE ALWAYS PASS Shop.stock_holds',
+        f'CELESTE ALWAYS FAIL {VALID} | ["models_app.Product {product.pk}: {failure}"]',
         'CELESTE CHECK DONE',
     ]
