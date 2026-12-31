@@ -1,0 +1,96 @@
+#!/bin/sh
+cluster_create() {
+    pg_createcluster 17 main > /dev/null
+
+    printf '%s\n' \
+        "listen_addresses = '127.0.0.1'" \
+        "max_connections = 20" \
+        "shared_buffers = 32MB" \
+        "ssl = off" \
+        "unix_socket_directories = '/var/run/postgresql'" \
+        > /etc/postgresql/17/main/conf.d/celeste.conf
+
+    printf '%s\n' "local all all trust" "host all all 127.0.0.1/32 trust" \
+        > /etc/postgresql/17/main/pg_hba.conf
+}
+
+postgres_start() {
+    export PATH="/usr/lib/postgresql/17/bin:$PATH"
+    mkdir -p /run/postgresql
+    chown postgres:postgres /run/postgresql
+
+    if [ ! -f /var/lib/postgresql/17/main/PG_VERSION ]; then
+        cluster_create
+    fi
+
+    attempts=0
+
+    until setpriv --reuid=postgres --regid=postgres --init-groups \
+        pg_ctl -D /var/lib/postgresql/17/main \
+        -o "-c config_file=/etc/postgresql/17/main/postgresql.conf" -w start; do
+        attempts=$((attempts + 1))
+
+        if [ "$attempts" -ge 40 ]; then
+            return 1
+        fi
+
+        sleep 0.25
+    done
+}
+
+rabbitmq_start() {
+    mkdir -p /run/rabbitmq
+    chown rabbitmq:rabbitmq /run/rabbitmq
+
+    setpriv --reuid=rabbitmq --regid=rabbitmq --init-groups \
+        env -C /var/lib/rabbitmq HOME=/var/lib/rabbitmq \
+        /usr/lib/rabbitmq/bin/rabbitmq-server 2>&1 | cat &
+
+    if python3 -m celeste.wait 127.0.0.1 5672 1200; then
+        echo "CELESTE NOTE rabbitmq up"
+        return 0
+    fi
+
+    echo "CELESTE NOTE rabbitmq down"
+    busybox ps -o pid,user,args
+    find /var/log/rabbitmq /var/lib/rabbitmq -maxdepth 1 -type f \
+        \( -name "*.log" -o -name "erl_crash.dump" \) -exec head -c 4096 {} +
+    return 1
+}
+
+redis_start() {
+    setpriv --reuid=redis --regid=redis --init-groups \
+        redis-server --port 6379 --bind 127.0.0.1 --daemonize no \
+        --dir /var/lib/redis --logfile "" 2>&1 | cat &
+
+    attempts=0
+
+    until redis-cli -h 127.0.0.1 ping > /dev/null 2>&1; do
+        attempts=$((attempts + 1))
+
+        if [ "$attempts" -ge 200 ]; then
+            echo "CELESTE NOTE redis down"
+            return 1
+        fi
+
+        sleep 0.05
+    done
+
+    echo "CELESTE NOTE redis up after $attempts polls"
+}
+
+case "$1" in
+    postgres)
+        postgres_start
+        ;;
+    rabbitmq)
+        rabbitmq_start
+        ;;
+    redis)
+        redis_start
+        ;;
+    *)
+        echo "service: unknown service $1" >&2
+        exit 2
+        ;;
+esac

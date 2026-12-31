@@ -1,0 +1,8 @@
+#!/bin/sh
+status=0
+
+for service in $CELESTE_DJANGO_SERVICES; do
+    /opt/project/harness/service "$service" || status=1
+done
+
+exit "$status"

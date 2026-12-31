@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+
+setpriv --reuid=postgres --regid=postgres --init-groups createuser --superuser celeste
+
+for alias in $CELESTE_DJANGO_DATABASES; do
+    setpriv --reuid=postgres --regid=postgres --init-groups createdb --owner celeste "celeste_$alias"
+done
+
+cd /opt/project/source
+
+for alias in $CELESTE_DJANGO_DATABASES; do
+    python -m django migrate --database "$alias" --no-input --verbosity 0
+done
+
+python -m celeste_django.driver setup
